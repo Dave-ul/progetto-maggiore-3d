@@ -1,135 +1,140 @@
-import paho.mqtt.publish as publish
-from gpiozero import Button
 import time
-from pydub import AudioSegment
-from pydub.playback import play
+
+import paho.mqtt.publish as publish
 import pygame
 import RPi.GPIO as GPIO
+from gpiozero import Button
 
 broker = "broker.hivemq.com"
 topic = "majorana/sistemi/piazza3d/postazione"
-mp3folder = "/home/pi/Documents/Piazza maggiaur/"
+MP3_FOLDER = "/home/pi/Documents/Piazza maggiaur/"
+SUONO_AVVIO = "podesta.mp3"
 
-GPIO.setmode(GPIO.BCM)
- 
-#set GPIO Pins
-GPIO_TRIGGER = 18
-GPIO_ECHO = 24
-LED = 23
+# Sensore a ultrasuoni (numeri GPIO in modalità BCM)
+GPIO_TRIGGER = 8  # GPIO 8 - pin 24
+GPIO_ECHO = 7     # GPIO 7 - pin 26
 
-#set GPIO direction (IN / OUT)
-GPIO.setup(GPIO_TRIGGER, GPIO.OUT)
-GPIO.setup(GPIO_ECHO, GPIO.IN)
-GPIO.setup(LED, GPIO.OUT)
+DISTANZA_PRESENZA_CM = 50     # sotto questa distanza c'è qualcuno
+VELOCITA_SUONO_CM_S = 34300
+DURATA_TRIGGER_S = 0.00001    # impulso di 10 microsecondi
+TIMEOUT_ECO_S = 0.04          # l'HC-SR04 tiene l'eco alta al massimo ~38 ms
+PAUSA_CICLO_S = 0.06          # tra due misure servono almeno 60 ms
 
-#settaggio pulsanti
-banchi = Button(2, pull_up=True)
-petrolio = Button(3, pull_up=True)
-accursio = Button(4, pull_up=True)
-maggiore = Button(17, pull_up=True)
-podesta = Button(27, pull_up=True)
-notari = Button(25, pull_up=True)
+# Con pull_up=True gpiozero dà 1 quando il pulsante è premuto
+PREMUTO = 1
 
-#stato presente e futuro pulsanti
-lastStatus_1 = 1
-Status_1 = 1
-lastStatus_2 = 0
-Status_2 = 0
-lastStatus_3 = 0
-Status_3 = 0
-lastStatus_4 = 0
-Status_4 = 0
-lastStatus_5 = 0
-Status_5 = 0
-lastStatus_6 = 0
-Status_6 = 0
+# nome: (numero GPIO, file audio)
+PULSANTI = {
+    "banchi": (27, "banchi.mp3"),        # GPIO 27 - pin 13
+    "petronio": (15, "petrolio.mp3"),    # GPIO 15 - pin 10
+    "accursio": (10, "accursio.mp3"),    # GPIO 10 - pin 19
+    "maggiore": (25, "maggiore.mp3"),    # GPIO 25 - pin 22
+    "maggiore 2": (17, "maggiore.mp3"),  # GPIO 17 - pin 11
+    "podesta": (24, "podesta.mp3"),      # GPIO 24 - pin 18
+    "notari": (14, "notari.mp3"),        # GPIO 14 - pin 8
+}
 
-  
+
 def distance():
-    # set Trigger to HIGH
+    """Distanza in cm, oppure None se il sensore non risponde."""
+    # impulso di trigger
     GPIO.output(GPIO_TRIGGER, True)
- 
-    # set Trigger after 0.01ms to LOW
-    time.sleep(0.00001)
+    time.sleep(DURATA_TRIGGER_S)
     GPIO.output(GPIO_TRIGGER, False)
- 
-    StartTime = time.time()
-    StopTime = time.time()
- 
-    # save StartTime
-    while GPIO.input(GPIO_ECHO) == 0:
-        StartTime = time.time()
- 
-    # save time of arrival
-    while GPIO.input(GPIO_ECHO) == 1:
-        StopTime = time.time()
- 
-    # time difference between start and arrival
-    TimeElapsed = StopTime - StartTime
-    # multiply with the sonic speed (34300 cm/s)
-    # and divide by 2, because there and back
-    distance = (TimeElapsed * 34300) / 2
- 
-    return distance
 
-def play(file2play, folder):
-    pygame.mixer.init()
-    pygame.mixer.music.load(folder+file2play)
-    pygame.mixer.music.play()
-play("podesta.mp3", mp3folder) 
-while True:
+    # aspetta che l'eco salga, senza bloccarsi per sempre
+    StartTime = time.perf_counter()
+    limite = StartTime + TIMEOUT_ECO_S
+    while GPIO.input(GPIO_ECHO) == 0:
+        StartTime = time.perf_counter()
+        if StartTime > limite:
+            return None
+
+    # misura quanto resta alta l'eco
+    StopTime = StartTime
+    limite = StartTime + TIMEOUT_ECO_S
+    while GPIO.input(GPIO_ECHO) == 1:
+        StopTime = time.perf_counter()
+        if StopTime > limite:
+            return None
+
+    # andata e ritorno, quindi si divide per 2
+    return (StopTime - StartTime) * VELOCITA_SUONO_CM_S / 2
+
+
+def play(file2play):
+    try:
+        pygame.mixer.music.load(MP3_FOLDER + file2play)
+        pygame.mixer.music.play()
+    except pygame.error as errore:
+        print(f"Impossibile riprodurre {file2play}: {errore}")
+
+
+def pubblica(stato):
+    try:
+        publish.single(topic, stato, hostname=broker)
+    except OSError as errore:
+        print(f"Broker MQTT non raggiungibile: {errore}")
+
+
+def leggi_presenza():
     dist = distance()
-    if dist > 0 and dist < 50:
-        GPIO.output(LED, True)
-        s = "ON"
-                
-    else:
-        GPIO.output(LED, False)
-        s = "OFF"
-    print ("Measured Distance = %.1f cm" % dist)
-    publish.single(topic,s,hostname=broker)
-    
-    Status_1 = banchi.value
-    Status_2 = petrolio.value
-    Status_3 = accursio.value
-    Status_4 = maggiore.value
-    Status_5 = podesta.value
-    Status_6 = notari.value
-    print(f"status pulsante={notari.value}")
-    
-    if Status_1 != lastStatus_1:
-        if Status_1 == 1:
-            play("banchi.mp3", mp3folder)
-        print(f"status1 ={Status_1}")
-        lastStatus_1 = Status_1
-        
-    if Status_2 != lastStatus_2:
-        if Status_2 == 0:
-            play("petrolio.mp3", mp3folder)
-        print(f"status2 ={Status_2}")
-        lastStatus_2 = Status_2
-        
-    if Status_3 != lastStatus_3:
-        if Status_3 == 0:            
-            play("accursio.mp3", mp3folder)            
-        print(f"status3 ={Status_3}")
-        lastStatus_3 = Status_3
-        
-    if Status_4 != lastStatus_4:
-        if Status_4 == 0:
-            play("maggiore.mp3", mp3folder) 
-        print(f"status3 ={Status_3}")
-        lastStatus_4 = Status_4
-        
-    if Status_5 != lastStatus_5:
-        if Status_5 == 0:
-            play("podesta.mp3", mp3folder) 
-        print(f"status3 ={Status_3}")
-        lastStatus_5 = Status_5
-        
-    if Status_6 != lastStatus_6:
-        if Status_6 == 0:
-            play("notari.mp3", mp3folder) 
-        print(f"status3 ={Status_3}")
-        lastStatus_6 = Status_6
-    
+    if dist is None:
+        print("Sensore: nessuna eco")
+        return "OFF"
+    print("Measured Distance = %.1f cm" % dist)
+    if 0 < dist < DISTANZA_PRESENZA_CM:
+        return "ON"
+    return "OFF"
+
+
+def aggiorna_presenza(stato, stato_precedente):
+    """Pubblica su MQTT solo quando la presenza cambia."""
+    if stato != stato_precedente:
+        pubblica(stato)
+    return stato
+
+
+def crea_pulsanti():
+    return {nome: (Button(pin, pull_up=True), file_audio)
+            for nome, (pin, file_audio) in PULSANTI.items()}
+
+
+def leggi_stati(pulsanti):
+    return {nome: pulsante.value for nome, (pulsante, _) in pulsanti.items()}
+
+
+def controlla_pulsanti(pulsanti, stati_precedenti):
+    for nome, (pulsante, file_audio) in pulsanti.items():
+        stato = pulsante.value
+        if stato != stati_precedenti[nome]:
+            print(f"status {nome} = {stato}")
+            if stato == PREMUTO:
+                play(file_audio)
+            stati_precedenti[nome] = stato
+
+
+def main():
+    GPIO.setmode(GPIO.BCM)
+    GPIO.setup(GPIO_TRIGGER, GPIO.OUT, initial=GPIO.LOW)
+    GPIO.setup(GPIO_ECHO, GPIO.IN)
+    pygame.mixer.init()
+
+    pulsanti = crea_pulsanti()
+    stati = leggi_stati(pulsanti)
+    presenza = None
+    play(SUONO_AVVIO)
+
+    try:
+        while True:
+            presenza = aggiorna_presenza(leggi_presenza(), presenza)
+            controlla_pulsanti(pulsanti, stati)
+            time.sleep(PAUSA_CICLO_S)
+    except KeyboardInterrupt:
+        print("Programma fermato")
+    finally:
+        GPIO.cleanup([GPIO_TRIGGER, GPIO_ECHO])
+
+
+if __name__ == "__main__":
+    main()
